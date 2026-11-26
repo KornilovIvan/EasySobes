@@ -660,6 +660,21 @@ footer button { flex-shrink: 0; }
 #btn-live.on, #btn-live.on:hover { background: var(--listen); border-color: var(--listen); color: #111; }
 #btn-ask { padding: 0 12px; }
 
+.questions-card { height: 72%; }
+.questions-card .context-head { gap: 8px; }
+#questions-copy { height: 24px; padding: 0 8px; margin-left: auto; font-size: 12px; font-weight: 650; }
+.questions-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 4px 8px 8px 28px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.questions-list li { margin: 0 0 8px; padding: 0; white-space: pre-wrap; }
+.questions-list:empty, .questions-card:has(#questions-empty:not(.hidden)) .questions-list { display: none; }
+
 .context-modal {
   position: absolute;
   inset: 0;

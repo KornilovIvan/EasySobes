@@ -910,7 +910,80 @@ input.addEventListener('keydown', (e) => {
 });
 $('btn-ask').onclick = submitAsk;
 
+function interviewerQuestions() {
+  snapshotMemory();
+  const seen = new Set();
+  const out = [];
+  const add = (raw) => {
+    const text = shownAsk(raw).replace(/\s+/g, ' ').trim();
+    if (!text || text === 'Reading screen…') return;
+    const key = text.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(text);
+  };
+  const chat = activeChat;
+  for (const m of chat?.messages || []) {
+    if (m.kind === 'user') add(m.text);
+  }
+  for (const t of window.audio?.getMemory?.()?.turns || chat?.turns || []) {
+    if (t && t.role !== 'me') add(t.text);
+  }
+  return out;
+}
+
+function questionsPlain(list) {
+  return list.map((q, i) => `${i + 1}. ${q}`).join('\n');
+}
+
+function openQuestions() {
+  const list = interviewerQuestions();
+  const ol = $('questions-list');
+  const empty = $('questions-empty');
+  ol.innerHTML = list.map((q) => `<li>${escapeHtml(q)}</li>`).join('');
+  empty.classList.toggle('hidden', list.length > 0);
+  $('questions-copy').disabled = !list.length;
+  $('questions-title').textContent = list.length
+    ? `Interviewer questions (${list.length})`
+    : 'Interviewer questions';
+  $('questions-modal').classList.remove('hidden');
+}
+
+function closeQuestions() {
+  $('questions-modal').classList.add('hidden');
+}
+
+async function copyQuestions() {
+  const list = interviewerQuestions();
+  if (!list.length) return setStatus('No interviewer questions in this chat yet');
+  const text = questionsPlain(list);
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const field = document.createElement('textarea');
+    field.value = text;
+    document.body.appendChild(field);
+    field.select();
+    document.execCommand('copy');
+    field.remove();
+  }
+  setStatus(list.length === 1 ? 'Copied 1 question' : `Copied ${list.length} questions`);
+}
+
 $('btn-chat-context').onclick = () => openContext(activeChat?.id);
+$('btn-chat-questions').onclick = openQuestions;
+$('questions-close').onclick = closeQuestions;
+$('questions-copy').onclick = copyQuestions;
+$('questions-modal').onclick = (e) => {
+  if (e.target === $('questions-modal')) closeQuestions();
+};
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('questions-modal').classList.contains('hidden')) {
+    e.preventDefault();
+    closeQuestions();
+  }
+});
 $('context-form').onsubmit = saveContext;
 $('context-cancel').onclick = closeContext;
 $('context-close').onclick = closeContext;
