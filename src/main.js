@@ -407,12 +407,8 @@ const SCREEN_ASK =
 
 // Appended only when the request includes the interviewer's transcript.
 const DIALOGUE =
-  'DIALOGUE: The user message includes what the interviewer said. ' +
-  'Answer only THIS QUESTION / the last interviewer line. Earlier lines are background. ' +
-  'Do not finish an earlier skipped or unfinished task. ' +
-  'If THIS last line asks them to write or fix code, write an algorithm, or design a system — including "напишите алгоритм" — ' +
-  'put only the spoken sentences before <<<SOLUTION>>> and the full solution after it. ' +
-  'Otherwise do not write <<<SOLUTION>>>.';
+  'DIALOGUE: Answer only THIS QUESTION (the last interviewer line). Earlier lines are context. ' +
+  'Do not finish an earlier skipped question. Use <<<SOLUTION>>> only if this last line asks for code or a design.';
 
 function buildMessages(userContent, settings, dialogue) {
   let content = systemPrompt(settings);
