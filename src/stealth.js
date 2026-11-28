@@ -1,12 +1,6 @@
-// Main-process window/stealth features. Owned by the stealth workstream (Phase 2B).
-//
-// - ⌘⇧T toggles click-through (mouse events pass to apps beneath).
-// - ⌘⇧O / ⌘⇧P decrease / increase opacity (0.3 – 1.0).
-// - ipc 'stealth-check' returns a crop of a real screen capture over the window's
-//   area, so the user can see what screen-share viewers see there.
-// - Content protection is re-asserted on show/focus/display changes.
-// - Opacity and window bounds persist in userData/window-state.json.
-const { desktopCapturer, screen } = require('electron');
+// Overlay window: click-through, opacity, saved bounds, and a capture of what
+// screen-share viewers see in this window's rectangle.
+const { screen } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -17,8 +11,6 @@ const MIN_W = 240;
 const MIN_H = 160;
 
 module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getSources }) {
-  // main.js passes a serialized getSources so the self-test never overlaps a screen read.
-  const listSources = getSources || ((opts) => desktopCapturer.getSources(opts));
   const STATE_FILE = path.join(app.getPath('userData'), 'window-state.json');
   let clickThrough = false;
   let opacity = 1.0;
@@ -28,7 +20,6 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
   const round1 = (n) => Math.round(n * 10) / 10;
   const clampOpacity = (n) => round1(Math.min(MAX_OPACITY, Math.max(MIN_OPACITY, n)));
 
-  // ---------- persistence ----------
   function readState() {
     try {
       return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {};
@@ -40,7 +31,7 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
   function writeState() {
     if (!alive()) return;
     try {
-      const state = { opacity, bounds: win.getBounds() };
+      const state = { opacity, clickThrough, bounds: win.getBounds() };
       fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
       fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
     } catch (err) {
@@ -53,8 +44,6 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
     saveTimer = setTimeout(writeState, 500);
   }
 
-  // ---------- bounds helpers ----------
-  // Returns bounds adjusted so the window lies fully inside some display's work area.
   function fitToScreen(bounds) {
     const display = screen.getDisplayMatching(bounds);
     const wa = display.workArea;
@@ -79,31 +68,25 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
     }
   }
 
-  // ---------- renderer feedback ----------
   function notify(message) {
     if (!alive()) return;
-    const wc = win.webContents;
-    wc.send('stealth-status', { clickThrough, opacity });
-    if (message) {
-      wc.executeJavaScript(
-        `window.app && window.app.setStatus && window.app.setStatus(${JSON.stringify(String(message))})`
-      ).catch(() => {});
-    }
+    const payload = { clickThrough, opacity };
+    if (message) payload.message = String(message);
+    win.webContents.send('stealth-status', payload);
   }
 
-  // ---------- content protection ----------
-  function protect() {
+  function applyClickThrough() {
     if (!alive()) return;
-    win.setContentProtection(true);
+    if (clickThrough) win.setIgnoreMouseEvents(true, { forward: true });
+    else win.setIgnoreMouseEvents(false);
   }
 
-  // ---------- features ----------
   function toggleClickThrough() {
     if (!alive()) return;
     clickThrough = !clickThrough;
-    if (clickThrough) win.setIgnoreMouseEvents(true, { forward: true });
-    else win.setIgnoreMouseEvents(false);
+    applyClickThrough();
     notify(clickThrough ? 'Click-through ON (⌘⇧T to exit)' : 'Click-through OFF');
+    writeState();
   }
 
   function changeOpacity(delta) {
@@ -116,11 +99,11 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
 
   async function stealthCheck() {
     if (!alive()) throw new Error('Window not available');
-    protect();
+    if (typeof getSources !== 'function') throw new Error('Screen capture is not available');
     const bounds = win.getBounds();
     const display = screen.getDisplayMatching(bounds);
     const sf = display.scaleFactor || 1;
-    const sources = await listSources({
+    const sources = await getSources({
       types: ['screen'],
       thumbnailSize: {
         width: Math.round(display.size.width * sf),
@@ -133,10 +116,8 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
     }
     const thumb = source.thumbnail;
     const size = thumb.getSize();
-    // The thumbnail may not be exactly native size; derive the actual scale per axis.
     const sx = size.width / display.size.width;
     const sy = size.height / display.size.height;
-    // Window bounds relative to the display origin, clipped to the display.
     const relX = Math.max(0, bounds.x - display.bounds.x);
     const relY = Math.max(0, bounds.y - display.bounds.y);
     const relW = Math.min(bounds.width, display.bounds.width - relX);
@@ -155,16 +136,16 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
       bounds,
       display: { id: display.id, bounds: display.bounds, scaleFactor: sf },
       crop: rect,
-      contentProtection: true,
     };
   }
 
-  // ---------- restore saved state ----------
   const saved = readState();
   if (typeof saved.opacity === 'number' && Number.isFinite(saved.opacity)) {
     opacity = clampOpacity(saved.opacity);
   }
   win.setOpacity(opacity);
+  clickThrough = saved.clickThrough === true;
+  applyClickThrough();
   const b = saved.bounds;
   if (b && [b.x, b.y, b.width, b.height].every((n) => Number.isFinite(n))) {
     try {
@@ -173,16 +154,9 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
       console.error('[stealth] failed to restore bounds:', err.message);
     }
   }
-  protect();
-  // Zoom's "Auto" capture sometimes drops the sharingType flag until it is set again.
-  const protectTimer = setInterval(protect, 2000);
 
-  // ---------- events ----------
-  win.on('show', protect);
-  win.on('focus', protect);
   win.on('moved', scheduleSave);
   win.on('resized', scheduleSave);
-  // 'moved'/'resized' fire at end of drag on macOS; also catch programmatic moves.
   win.on('move', scheduleSave);
   win.on('resize', scheduleSave);
   win.on('close', () => {
@@ -192,7 +166,6 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
   win.webContents.on('did-finish-load', () => notify());
 
   const onDisplayChange = () => {
-    protect();
     keepOnScreen();
     scheduleSave();
   };
@@ -200,17 +173,14 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
   screen.on('display-added', onDisplayChange);
   screen.on('display-removed', onDisplayChange);
   win.on('closed', () => {
-    clearInterval(protectTimer);
     screen.removeListener('display-metrics-changed', onDisplayChange);
     screen.removeListener('display-added', onDisplayChange);
     screen.removeListener('display-removed', onDisplayChange);
   });
 
-  // ---------- IPC ----------
   ipcMain.handle('stealth-check', () => stealthCheck());
   ipcMain.handle('stealth-get-status', () => ({ clickThrough, opacity }));
 
-  // ---------- hotkeys (reserved for 2B: T, O, P) ----------
   const reg = (accel, fn) => {
     if (!globalShortcut.register(accel, fn)) console.warn(`[stealth] could not register ${accel}`);
   };

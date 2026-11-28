@@ -1,5 +1,11 @@
+'use strict';
+
+const escapeHtml =
+  typeof require === 'function' && typeof window === 'undefined'
+    ? require('./escape-html').escapeHtml
+    : window.escapeHtml;
+
 // Syntax highlighting for fenced code and the context editor.
-// Uses the global escapeHtml from renderer.js. Loaded first; calls happen later.
 
 function codeWords(list) {
   return new Set(list.trim().split(/\s+/));
@@ -283,3 +289,7 @@ function paintSource(src) {
   if (buf.length) out.push(highlightCode(buf.join('\n'), lang));
   return out.join('\n');
 }
+
+const api = { highlightCode, paintSource, paintProseLine, codeSpec };
+if (typeof module === 'object' && module.exports) module.exports = api;
+else Object.assign(window, api);

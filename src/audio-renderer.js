@@ -10,6 +10,7 @@
 //        so a pause inside a question stays one piece. ⌘⇧R sends that piece now.
 (() => {
   const { $, run, addMessage, setStatus, escapeHtml } = window.app;
+  const { classify, isNoise, wantsCode, clip } = window;
   const app = window.app;
 
   // VAD tuning
@@ -428,10 +429,6 @@
     maybeSummarize();
   }
 
-  function clip(text) {
-    return text.length > 700 ? `${text.slice(0, 700)}…` : text;
-  }
-
   function turnsForModel() {
     return conversation.turns.map((t) => ({ role: t.role, text: clip(t.text) }));
   }
@@ -452,12 +449,6 @@
       'Background the candidate added for this chat. It may include Markdown and fenced code:\n' +
       body +
       '\n\nRely on this background in every answer. Do not contradict it. Treat fenced code as code the candidate already has.'
-    );
-  }
-
-  function wantsCode(line) {
-    return /напиш|реализу|исправ|спроектир|алгоритм|implement|debug|\bwrite\b|\bfix\b|complete the|design a system/i.test(
-      String(line || '')
     );
   }
 
@@ -825,29 +816,6 @@
       if (micState.phase === 'transcribing') emit({ phase: 'idle' });
       if (segmentQueue.length) pump();
     }
-  }
-
-  // Whisper often "hears" these in silence or music.
-  const HALLUCINATION =
-    /^(thank you|thanks( for watching)?|bye|♪+|субтитры.*|редактор субтитров.*|продолжение следует|धन्यवाद|शुक्रिया|dhanyavaad|shukriya)[.!?।…\s]*$/i;
-  const NOISE =
-    /^(thank you|thanks( for watching)?|you|bye|okay|ok|ок|uh+|um+|hmm+|\.+|♪+|धन्यवाद|शुक्रिया|dhanyavaad|shukriya|ji|haan|спасибо( за просмотр)?|субтитры.*|редактор субтитров.*|продолжение следует|угу|ага|эм+|мм+)[.!?।…\s]*$/i;
-  function isNoise(t) {
-    const s = t.trim();
-    if (!s) return true;
-    if (HALLUCINATION.test(s)) return true;
-    return NOISE.test(s);
-  }
-
-  // A line that ends with a question mark is answered at once. Every other line goes to the
-  // gate: the model says answer, wait for the rest, or skip. No word lists, so a new verb
-  // ("составьте", "оцените") cannot slip through as a note.
-  function classify(transcript, force) {
-    const text = String(transcript || '').trim();
-    if (!text || isNoise(text)) return 'drop';
-    if (force) return 'answer';
-    if (/[?؟]["»”)]?\s*$/.test(text)) return 'answer';
-    return 'check';
   }
 
   // The gate fails open: no key, an error or a slow reply means answer.

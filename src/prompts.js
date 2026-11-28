@@ -36,4 +36,4 @@ function systemPrompt(settings = {}) {
   return `${BASE}\n\nLANGUAGE OF THE CONVERSATION: ${language}`;
 }
 
-module.exports = { systemPrompt };
+module.exports = { systemPrompt, LANGUAGE_PROMPTS, BASE };

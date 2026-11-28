@@ -5,6 +5,7 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/*.test.js",
     "setup": "node bin/sobes.js setup",
     "pack": "node scripts/build.js --dir",
     "dist": "node scripts/build.js --mac",

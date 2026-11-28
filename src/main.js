@@ -13,6 +13,29 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { systemPrompt } = require('./prompts');
+const {
+  contextLimitOf,
+  isGroqUrl,
+  isDeepSeekUrl,
+  deepseekAsrUrl,
+  speechUrl,
+  fillEndpoints,
+  endpoint,
+} = require('./lib/endpoints');
+const {
+  retryDelay,
+  needsCodeRoom,
+  maxTokensFor,
+  providerOptions,
+  missingKey,
+  outputBudgetLeft,
+  friendlyError,
+  describeKeyFail,
+  readAsk,
+  parseGateReply,
+} = require('./lib/chat-request');
+const { profileNote, cleanChat: cleanChatData } = require('./lib/chats');
+const { silentWav, isWav } = require('./lib/wav');
 const setupAudio = require('./audio-main');
 const setupStealth = require('./stealth');
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json');
@@ -39,36 +62,6 @@ const DEFAULT_SETTINGS = {
 
 // Earlier builds stored this as the chat model. Text now goes to gpt-oss; vision stays on Qwen.
 const PREVIOUS_CHAT_MODEL = 'qwen/qwen3.8-27b';
-
-function contextLimitOf(settings) {
-  const n = Math.round(Number(settings && settings.contextLimit));
-  if (!Number.isFinite(n)) return DEFAULT_SETTINGS.contextLimit;
-  return Math.min(4000000, Math.max(500, n));
-}
-
-function isGroqUrl(url) {
-  return /api\.groq\.com/i.test(String(url || ''));
-}
-
-// An empty channel inherits the old shared URL and key, so existing setups keep working.
-function fillEndpoints(merged) {
-  const url = String(merged.baseUrl || DEFAULT_SETTINGS.baseUrl).replace(/\/$/, '');
-  const key = String(merged.apiKey || '');
-  for (const kind of ['speech', 'text', 'vision']) {
-    const urlKey = `${kind}BaseUrl`;
-    const keyKey = `${kind}ApiKey`;
-    if (!String(merged[urlKey] || '').trim()) merged[urlKey] = url;
-    if (!String(merged[keyKey] || '').trim()) merged[keyKey] = key;
-    merged[urlKey] = String(merged[urlKey]).replace(/\/$/, '');
-  }
-  return merged;
-}
-
-function endpoint(settings, kind) {
-  const url = String(settings[`${kind}BaseUrl`] || '').replace(/\/$/, '');
-  const key = String(settings[`${kind}ApiKey`] || '');
-  return { url, key, groq: isGroqUrl(url) };
-}
 
 let win;
 
@@ -173,7 +166,6 @@ function createWindow() {
   ipcMain.on('log', (_e, msg) => log('renderer:', msg));
   log('--- started ---');
 
-  win.setContentProtection(true);
   // A fullscreenable window that sits on every Space cannot become the key window,
   // so the question field never receives keys until something else activates the app.
   win.setFullScreenable(false);
@@ -423,112 +415,6 @@ function currentSettings() {
   return loadSettings();
 }
 
-// "Please try again in 13.02s" -> 13020. Groq does not always say, so fall back to a fixed wait.
-const DEFAULT_RETRY_MS = 12000;
-function retryDelay(body) {
-  const m = /try again in ([\d.]+)\s*s/i.exec(body);
-  return m ? Math.min(25000, Math.ceil(parseFloat(m[1]) * 1000) + 400) : DEFAULT_RETRY_MS;
-}
-
-// Completion budget. gpt-oss counts its hidden reasoning inside the same cap, and a short
-// Russian answer was cut mid-sentence ("…код без.") when only a few hundred tokens were left
-// for the visible text. These ceilings are large enough to finish; the prompt still asks for
-// a short answer. A per-minute limit, if the account still has one, is handled by the 429 retry.
-function needsCodeRoom(userContent) {
-  // A screenshot hides the task in the image, so leave room for a real solution.
-  if (Array.isArray(userContent) && userContent.some((part) => part && part.type === 'image_url')) return true;
-  const text = typeof userContent === 'string'
-    ? userContent
-    : Array.isArray(userContent)
-      ? userContent.map((part) => (part && part.type === 'text' ? part.text : '')).join('\n')
-      : '';
-  // Only the latest ask counts. An older coding question must not enlarge every later reply.
-  const tail = text.slice(-800);
-  return /\b(write|implement|debug)\b.{0,48}\b(function|class|method|program|algorithm|solution|code)\b|\b(leetcode|coding (problem|task|question)|system design)\b|\bdesign( a| the)? (system|service|architecture)\b|напиш\p{L}{0,6}\s+(код|функц|класс|программ|алгоритм)|реализуй|реализуйте|исправ\p{L}{0,4}\s+код|спроектир/iu.test(
-    tail
-  );
-}
-
-function maxTokensFor(settings, model, roomy) {
-  const n = Number(settings.maxTokens);
-  if (Number.isFinite(n) && n >= 50) return Math.round(n);
-  // A spoken answer is short. A requested solution needs room for a whole code block.
-  let budget = roomy ? 5000 : 1600;
-  // Devanagari and Cyrillic use more tokens than the same sentence in English.
-  if (settings.language === 'hi' || settings.language === 'ru' || settings.language === 'auto') {
-    budget = Math.max(budget, 2000);
-  }
-  // Low reasoning still spends well over a thousand tokens before the answer starts.
-  if (/gpt-oss/i.test(String(model || ''))) budget += 2500;
-  return budget;
-}
-
-// gpt-oss rejects reasoning_effort "none" (low | medium | high only). Qwen accepts "none".
-// include_reasoning is gpt-oss-only: the trace stays in its own field and out of the overlay.
-function reasoningOptions(model, roomy) {
-  const id = String(model || '');
-  if (/gpt-oss/i.test(id)) return { reasoning_effort: 'low', include_reasoning: false };
-  if (/qwen/i.test(id)) return { reasoning_effort: roomy ? 'low' : 'none' };
-  return {};
-}
-
-// Groq-only fields must not be sent to other servers. DeepSeek thinks before the first word
-// unless the request turns that off.
-function providerOptions(model, ep, roomy) {
-  if (ep.groq) return reasoningOptions(model, roomy);
-  if (/api\.deepseek\.com/i.test(ep.url)) return { thinking: { type: 'disabled' } };
-  return {};
-}
-
-const CHANNEL_NAME = { speech: 'speech', text: 'text', vision: 'image' };
-function missingKey(kind) {
-  return `Add the ${CHANNEL_NAME[kind] || kind} API key in Settings (⚙).`;
-}
-
-// "OTPM: Limit 1000, Used 600, Requested 900" -> a smaller max_tokens that fits now (or 0).
-function outputBudgetLeft(body, current) {
-  if (!/output tokens per minute|OTPM/i.test(body)) return 0;
-  const limit = Number((/Limit (\d+)/i.exec(body) || [])[1]);
-  const used = Number((/Used (\d+)/i.exec(body) || [])[1]) || 0;
-  if (!limit) return 0;
-  const room = Math.min(limit - used - 20, current - 1);
-  return room >= 200 ? room : 0;
-}
-
-function friendlyError(status, body, groq = true) {
-  if (status === 429) {
-    if (!groq) {
-      const wait = retryDelay(body);
-      return (
-        'Rate limit reached. ' +
-        (wait ? `Wait about ${Math.ceil(wait / 1000)} seconds and try again.` : 'Wait a minute and try again.')
-      );
-    }
-    if (/output tokens per minute|OTPM/i.test(body)) {
-      return (
-        'Groq free limit reached (1,000 answer tokens per minute). ' +
-        'Wait about a minute and try again.'
-      );
-    }
-    if (/request too large/i.test(body)) {
-      return 'That question is too big for the Groq free tier. Shorten your background text in ⚙ and try again.';
-    }
-    const wait = retryDelay(body);
-    return (
-      'Groq free limit reached (8,000 input tokens per minute). ' +
-      (wait ? `Wait about ${Math.ceil(wait / 1000)} seconds and try again. ` : 'Wait a minute and try again. ') +
-      'Screen questions cost the most, so use them less often, or shorten your background text in ⚙.'
-    );
-  }
-  if (status === 401) return 'That API key was rejected. Check the key for this request in ⚙ Settings.';
-  if (status === 413) return 'That request was too large. Try a smaller screenshot or a shorter background text.';
-  try {
-    const msg = JSON.parse(body)?.error?.message;
-    if (msg) return `API error ${status}: ${msg}`;
-  } catch {}
-  return `API error ${status}: ${body.slice(0, 300)}`;
-}
-
 // A stalled socket used to sit until Node's 300s default. First byte: 20s.
 // After that, 15s with no new bytes means the stream died.
 const FIRST_BYTE_MS = 20000;
@@ -639,48 +525,10 @@ async function streamChat(userContent, model, dialogue, kind = 'text', id = null
   }
 }
 
-function readAsk(payload) {
-  if (payload && typeof payload === 'object' && !Array.isArray(payload)) return String(payload.text || '');
-  return String(payload || '');
-}
-
 const CHATS_FILE = path.join(app.getPath('userData'), 'chats.json');
 
 function cleanChat(raw) {
-  const messages = Array.isArray(raw?.messages) ? raw.messages : [];
-  const turns = Array.isArray(raw?.turns) ? raw.turns : [];
-  return {
-    id: String(raw?.id || '').slice(0, 40),
-    title: String(raw?.title || 'New chat').slice(0, 80) || 'New chat',
-    updatedAt: Number(raw?.updatedAt) || Date.now(),
-    summary: String(raw?.summary || '').slice(0, 4000),
-    messages: messages.slice(-250).map((m) => ({
-      kind: m?.kind === 'bot' || m?.kind === 'error' ? m.kind : 'user',
-      text: String(m?.text || '').slice(0, 16000),
-    })),
-    turns: turns
-      .filter((t) => t?.role !== 'me')
-      .slice(-40)
-      .map((t) => ({
-        role: 'interviewer',
-        text: String(t?.text || '').slice(0, 2000),
-      })),
-    context: String(raw?.context || '').slice(0, contextLimitOf(currentSettings())),
-  };
-}
-
-function profileNote(profile) {
-  if (!profile || typeof profile !== 'object') return '';
-  return [
-    ['Name', profile.name],
-    ['Interviewing for', profile.role],
-    ['Experience', profile.experience],
-    ['Key skills', profile.skills],
-    ['Notes', profile.notes],
-  ]
-    .filter(([, value]) => String(value || '').trim())
-    .map(([label, value]) => `${label}: ${String(value).trim()}`)
-    .join('\n');
+  return cleanChatData(raw, contextLimitOf(currentSettings()));
 }
 
 // The setup wizard used to store a person once for every chat. Move that text into
@@ -740,6 +588,19 @@ ipcMain.handle('chats-save', (_e, data) => saveChats(data));
 
 ipcMain.handle('get-settings', () => currentSettings());
 
+const anonymousProbe = new Map();
+function probeAnonymous(url) {
+  if (!anonymousProbe.has(url)) {
+    anonymousProbe.set(
+      url,
+      fetch(`${url}/models`, { signal: AbortSignal.timeout(8000) })
+        .then(async (res) => ({ status: res.status, body: await res.text() }))
+        .catch(() => null)
+    );
+  }
+  return anonymousProbe.get(url);
+}
+
 async function probeKey(url, key) {
   if (!String(key || '').trim()) return 'No key';
   if (!String(url || '').trim()) return 'No URL';
@@ -749,10 +610,41 @@ async function probeKey(url, key) {
       signal: AbortSignal.timeout(10000),
     });
     if (res.ok) return '';
-    if (res.status === 401 || res.status === 403) return 'Key rejected';
-    return `Server said ${res.status}`;
+    const body = await res.text();
+    logLine(`probe ${url}/models ${res.status} ${body.slice(0, 180).replace(/\s+/g, ' ')}`);
+    if (res.status === 403) {
+      const anon = await probeAnonymous(url);
+      if (anon && anon.status === 403) {
+        return 'Host blocked from this IP (403 with or without a key). The key was never checked. Speech cannot use this URL until Groq/OpenAI see an allowed network.';
+      }
+    }
+    return describeKeyFail(res.status, body);
   } catch {
     return 'Could not reach the server';
+  }
+}
+
+// Speech is not GET /models: DeepSeek lists chat models there but hears audio on /v1/tools/asr.
+async function probeSpeech(settings, ep) {
+  if (!String(ep.key || '').trim()) return 'No key';
+  if (!String(ep.url || '').trim()) return 'No URL';
+  const url = speechUrl(ep);
+  const wav = silentWav();
+  const body = ep.deepseek ? deepseekAsrForm(wav) : speechForm(settings, ep, wav);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ep.key}` },
+      signal: AbortSignal.timeout(15000),
+      body,
+    });
+    if (res.ok) return '';
+    if (res.status === 429) return '';
+    const text = await res.text();
+    logLine(`probe ${url} ${res.status} ${text.slice(0, 180).replace(/\s+/g, ' ')}`);
+    return describeKeyFail(res.status, text);
+  } catch {
+    return 'Could not reach the speech API';
   }
 }
 
@@ -764,9 +656,14 @@ ipcMain.handle('check-keys', async (_e, patch) => {
   const lines = [];
   for (const kind of ['speech', 'text', 'vision']) {
     const ep = endpoint(settings, kind);
-    const id = `${ep.url}\n${ep.key}`;
-    if (!seen.has(id)) seen.set(id, probeKey(ep.url, ep.key));
-    const problem = await seen.get(id);
+    let problem;
+    if (kind === 'speech') {
+      problem = await probeSpeech(settings, ep);
+    } else {
+      const id = `${ep.url}\n${ep.key}`;
+      if (!seen.has(id)) seen.set(id, probeKey(ep.url, ep.key));
+      problem = await seen.get(id);
+    }
     lines.push({ kind, label: labels[kind], ok: !problem, message: problem || 'Key works' });
   }
   return lines;
@@ -870,21 +767,33 @@ ipcMain.handle('gate-turn', async (_e, payload) => {
     600,
     3500
   );
-  const m = /\b(ANSWER|WAIT|SKIP)\b/i.exec(reply);
-  return m ? m[1].toLowerCase() : 'answer';
+  return parseGateReply(reply);
 });
 
 const SPEECH_MS = 20000;
 
+function wavBlob(audioBuffer) {
+  const wav = isWav(audioBuffer);
+  return {
+    isWav: wav,
+    blob: new Blob([audioBuffer], { type: wav ? 'audio/wav' : 'audio/webm' }),
+    name: wav ? 'audio.wav' : 'audio.webm',
+  };
+}
+
+function deepseekAsrForm(audioBuffer) {
+  const { isWav, blob, name } = wavBlob(audioBuffer);
+  if (!isWav) throw new Error('DeepSeek speech needs WAV audio.');
+  const form = new FormData();
+  form.append('file', blob, name);
+  return form;
+}
+
 function speechForm(settings, ep, audioBuffer) {
   const form = new FormData();
   // The renderer sends 16 kHz WAV (it no longer uses MediaRecorder); keep webm as a fallback.
-  const isWav = Buffer.from(audioBuffer.slice(0, 4)).toString('ascii') === 'RIFF';
-  form.append(
-    'file',
-    new Blob([audioBuffer], { type: isWav ? 'audio/wav' : 'audio/webm' }),
-    isWav ? 'audio.wav' : 'audio.webm'
-  );
+  const { blob, name } = wavBlob(audioBuffer);
+  form.append('file', blob, name);
   // Large v3 hears Russian more accurately than turbo. English, Hindi and Hinglish keep the
   // faster model from settings. Auto does not lock a language, so it uses large v3 too.
   const sttModel =
@@ -916,12 +825,14 @@ function speechRetriable(err) {
 
 async function transcribeOnce(settings, ep, audioBuffer) {
   let res;
+  const url = speechUrl(ep);
+  const body = ep.deepseek ? deepseekAsrForm(audioBuffer) : speechForm(settings, ep, audioBuffer);
   try {
-    res = await fetch(`${ep.url}/audio/transcriptions`, {
+    res = await fetch(url, {
       method: 'POST',
       signal: AbortSignal.timeout(SPEECH_MS),
       headers: { Authorization: `Bearer ${ep.key}` },
-      body: speechForm(settings, ep, audioBuffer),
+      body,
     });
   } catch (err) {
     if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
@@ -930,7 +841,8 @@ async function transcribeOnce(settings, ep, audioBuffer) {
     throw err;
   }
   if (!res.ok) throw new Error(friendlyError(res.status, await res.text(), ep.groq));
-  return (await res.json()).text || '';
+  const data = await res.json();
+  return data.text || '';
 }
 
 ipcMain.handle('transcribe', async (_e, audioBuffer) => {

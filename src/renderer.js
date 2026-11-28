@@ -31,35 +31,9 @@ let shownSolution = '';
 let solutionDismissed = false;
 const solutionByMsg = new WeakMap();
 
-// The model puts words to say before this line, and code or a design after it.
-const SOLUTION_MARK = '<<<SOLUTION>>>';
-
-function splitAnswer(raw) {
-  const text = String(raw || '');
-  const at = text.indexOf(SOLUTION_MARK);
-  if (at >= 0) {
-    return {
-      say: text.slice(0, at).trim(),
-      solution: text.slice(at + SOLUTION_MARK.length).replace(/^\s*\n/, ''),
-    };
-  }
-  return { say: stripPartialMark(text).trimEnd(), solution: '' };
-}
-
-function stripPartialMark(text) {
-  const heads = [SOLUTION_MARK, `\n${SOLUTION_MARK}`];
-  let cut = 0;
-  for (const head of heads) {
-    const max = Math.min(head.length - 1, text.length);
-    for (let n = max; n >= 3; n--) {
-      if (text.endsWith(head.slice(0, n))) {
-        cut = Math.max(cut, n);
-        break;
-      }
-    }
-  }
-  return cut ? text.slice(0, -cut) : text;
-}
+const { splitAnswer } = window;
+const { escapeHtml } = window;
+const { renderMarkdown } = window;
 
 // Notices that used to sit in the header. The speech line stays put; the hint line
 // shows the notice, then returns. A "busy" notice stays until the work finishes.
@@ -80,143 +54,6 @@ function setStatus(text, cls = '') {
   sub.textContent = micNotice;
   sub.className = `mic-sub notice${cls ? ` ${cls}` : ''}`;
   if (cls !== 'busy') micNoticeTimer = setTimeout(() => setStatus(''), 4500);
-}
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-}
-
-// ---------- Markdown (dependency-free, XSS-safe: every text run is escaped before formatting) ----------
-
-function renderInline(text) {
-  const codes = [];
-  let html = escapeHtml(text).replace(/`([^`]+)`/g, (_m, c) => {
-    codes.push(`<code>${c}</code>`);
-    return `\u0000${codes.length - 1}\u0000`;
-  });
-  html = html
-    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
-    .replace(/__(.+?)__/g, '<b>$1</b>')
-    .replace(/(^|[^\w*])\*(?!\s)([^*]+?)\*(?!\w)/g, '$1<i>$2</i>')
-    .replace(/(^|[^\w])_(?!\s)([^_]+?)_(?!\w)/g, '$1<i>$2</i>')
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<u>$1</u>'); // links shown as text; nothing clickable
-  return html.replace(/\u0000(\d+)\u0000/g, (_m, i) => codes[i]);
-}
-
-function renderBlocks(text) {
-  let html = '';
-  let para = [];
-  const lists = []; // stack of { type: 'ul' | 'ol', indent }
-
-  let sayOpen = false; // inside the "Say it" card
-  const closeSay = () => {
-    if (sayOpen) html += '</div>';
-    sayOpen = false;
-  };
-  const flushPara = () => {
-    // A line that is only **Bold** (optionally with ":") is a section label, e.g. "Talking points".
-    while (para.length) {
-      const label = para[0].match(/^\*\*([^*]{1,40})\*\*:?$/);
-      if (!label) break;
-      closeSay();
-      html += `<div class="section">${renderInline(label[1])}</div>`;
-      if (/^say it|^sample answer|^answer$/i.test(label[1].trim())) {
-        html += '<div class="say">';
-        sayOpen = true;
-      }
-      para.shift();
-    }
-    if (para.length) html += `<p>${para.map(renderInline).join('<br>')}</p>`;
-    para = [];
-  };
-  const closeList = () => (html += `</li></${lists.pop().type}>`);
-  const closeLists = () => {
-    while (lists.length) closeList();
-  };
-
-  for (const raw of text.split('\n')) {
-    const line = raw.replace(/\s+$/, '');
-    if (!line.trim()) {
-      flushPara(); // lists stay open across blank lines ("1. a\n\n2. b")
-      continue;
-    }
-
-    const item = line.match(/^(\s*)([-*+•]|\d{1,3}[.)])\s+(.*)$/);
-    if (item) {
-      flushPara();
-      const indent = item[1].replace(/\t/g, '    ').length;
-      const type = /\d/.test(item[2]) ? 'ol' : 'ul';
-      let top = lists[lists.length - 1];
-      while (top && (top.indent > indent || (top.indent === indent && top.type !== type))) {
-        closeList();
-        top = lists[lists.length - 1];
-      }
-      if (top && top.indent === indent) {
-        html += '</li><li>';
-      } else {
-        const start = type === 'ol' ? parseInt(item[2], 10) : 1;
-        html += type === 'ol' && start !== 1 ? `<ol start="${start}"><li>` : `<${type}><li>`;
-        lists.push({ type, indent });
-      }
-      html += renderInline(item[3]);
-      continue;
-    }
-
-    // Indented continuation of a list item.
-    if (lists.length && /^\s+\S/.test(line)) {
-      html += `<br>${renderInline(line.trim())}`;
-      continue;
-    }
-
-    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*$/);
-    if (heading) {
-      flushPara();
-      closeLists();
-      closeSay();
-      html += `<div class="h h${heading[1].length}">${renderInline(heading[2])}</div>`;
-      continue;
-    }
-    if (/^\s{0,3}([-*_])(\s*\1){2,}$/.test(line)) {
-      flushPara();
-      closeLists();
-      html += '<hr>';
-      continue;
-    }
-    const quote = line.match(/^\s*>\s?(.*)$/);
-    if (quote) {
-      flushPara();
-      closeLists();
-      html += `<blockquote>${renderInline(quote[1])}</blockquote>`;
-      continue;
-    }
-
-    closeLists();
-    // A bold label line starts a new section even without a blank line before it.
-    if (para.length && /^\*\*[^*]{1,40}\*\*:?$/.test(line.trim())) flushPara();
-    para.push(line.trim());
-  }
-  flushPara();
-  closeLists();
-  closeSay();
-  return html;
-}
-
-function renderMarkdown(md) {
-  // Odd parts are fenced code. An unclosed fence while streaming still renders as code.
-  return md
-    .split(/^\s*```/m)
-    .map((part, i) => {
-      if (i % 2 === 0) return renderBlocks(part);
-      const head = /^[ \t]*([\w+#.-]*)[^\n]*\n?/.exec(part);
-      const lang = head ? head[1] : '';
-      const code = part.slice(head ? head[0].length : 0).replace(/\n$/, '');
-      return (
-        '<div class="code-wrap">' +
-        (lang ? `<span class="code-lang">${escapeHtml(lang)}</span>` : '') +
-        `<pre><code>${highlightCode(code, lang)}</code></pre></div>`
-      );
-    })
-    .join('');
 }
 
 // ---------- Messages ----------
@@ -803,9 +640,6 @@ async function checkHidden() {
       'check',
       `<div class="check-title">What screen-share viewers see here${escapeHtml(size)}</div>` +
         `<img src="${escapeHtml(url)}" alt="Capture of the area behind this window" />` +
-        (res.contentProtection === false
-          ? '<div class="check-warn">Content protection is OFF — this window may be visible to viewers.</div>'
-          : '') +
         '<div class="check-note">If you can’t see this overlay in the image, it is hidden from screen sharing.</div>'
     );
     setStatus('');
@@ -829,6 +663,7 @@ function showStealthStatus(s = {}) {
     (typeof s.opacity === 'number' ? ` · opacity ${Math.round(s.opacity * 100)}%` : '');
   el.title += s.clickThrough ? ' — press ⌘⇧T to turn off' : '';
   el.classList.toggle('hidden', !parts.length);
+  if (s.message) setStatus(s.message);
 }
 window.sobes.on('stealth-status', showStealthStatus);
 window.sobes

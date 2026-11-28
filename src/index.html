@@ -85,9 +85,10 @@
       <h3 class="settings-group">Servers</h3>
       <p class="settings-note">Speech, text and images each use their own server. A blank field keeps the shared Groq URL and key.</p>
       <h3 class="settings-group">Speech</h3>
-      <label>API base URL <input id="s-speechBaseUrl" placeholder="https://api.groq.com/openai/v1" /></label>
-      <label>API key <input id="s-speechApiKey" type="password" placeholder="gsk_..." /></label>
+      <label>API base URL <input id="s-speechBaseUrl" placeholder="https://api.deepseek.com" /></label>
+      <label>API key <input id="s-speechApiKey" type="password" placeholder="sk-..." /></label>
       <label>Speech-to-text model <input id="s-sttModel" placeholder="whisper-large-v3-turbo" /></label>
+      <p class="settings-note">DeepSeek: URL https://api.deepseek.com and the same sk- key as Text. The model field is ignored. Groq still uses /audio/transcriptions and the Whisper name.</p>
       <h3 class="settings-group">Text</h3>
       <label>API base URL <input id="s-textBaseUrl" placeholder="https://api.groq.com/openai/v1" /></label>
       <label>API key <input id="s-textApiKey" type="password" placeholder="gsk_..." /></label>
@@ -187,7 +188,11 @@
       </div>
     </div>
   </div>
-  <script src="highlight.js"></script>
+  <script src="lib/escape-html.js"></script>
+  <script src="lib/answer.js"></script>
+  <script src="lib/highlight.js"></script>
+  <script src="lib/markdown.js"></script>
+  <script src="lib/live-gate.js"></script>
   <script src="renderer.js"></script>
   <script src="settings.js"></script>
   <script src="audio-renderer.js"></script>
