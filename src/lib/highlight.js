@@ -1,9 +1,10 @@
 'use strict';
 
+(function (root) {
 const escapeHtml =
   typeof require === 'function' && typeof window === 'undefined'
     ? require('./escape-html').escapeHtml
-    : window.escapeHtml;
+    : root.escapeHtml;
 
 // Syntax highlighting for fenced code and the context editor.
 
@@ -292,4 +293,8 @@ function paintSource(src) {
 
 const api = { highlightCode, paintSource, paintProseLine, codeSpec };
 if (typeof module === 'object' && module.exports) module.exports = api;
-else Object.assign(window, api);
+root.highlightCode = highlightCode;
+root.paintSource = paintSource;
+root.paintProseLine = paintProseLine;
+root.codeSpec = codeSpec;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -31,7 +31,7 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
   function writeState() {
     if (!alive()) return;
     try {
-      const state = { opacity, clickThrough, bounds: win.getBounds() };
+      const state = { opacity, bounds: win.getBounds() };
       fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
       fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
     } catch (err) {
@@ -86,7 +86,6 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
     clickThrough = !clickThrough;
     applyClickThrough();
     notify(clickThrough ? 'Click-through ON (⌘⇧T to exit)' : 'Click-through OFF');
-    writeState();
   }
 
   function changeOpacity(delta) {
@@ -144,7 +143,7 @@ module.exports = function setupStealth({ win, app, globalShortcut, ipcMain, getS
     opacity = clampOpacity(saved.opacity);
   }
   win.setOpacity(opacity);
-  clickThrough = saved.clickThrough === true;
+  clickThrough = false;
   applyClickThrough();
   const b = saved.bounds;
   if (b && [b.x, b.y, b.width, b.height].every((n) => Number.isFinite(n))) {

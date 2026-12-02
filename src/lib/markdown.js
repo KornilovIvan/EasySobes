@@ -1,13 +1,14 @@
 'use strict';
 
+(function (root) {
 const escapeHtml =
   typeof require === 'function' && typeof window === 'undefined'
     ? require('./escape-html').escapeHtml
-    : window.escapeHtml;
+    : root.escapeHtml;
 const highlightCode =
   typeof require === 'function' && typeof window === 'undefined'
     ? require('./highlight').highlightCode
-    : window.highlightCode;
+    : root.highlightCode;
 
 function renderInline(text) {
   const codes = [];
@@ -138,4 +139,7 @@ function renderMarkdown(md) {
 
 const api = { renderInline, renderBlocks, renderMarkdown };
 if (typeof module === 'object' && module.exports) module.exports = api;
-else Object.assign(window, api);
+root.renderInline = renderInline;
+root.renderBlocks = renderBlocks;
+root.renderMarkdown = renderMarkdown;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

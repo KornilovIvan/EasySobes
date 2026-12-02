@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+window.$ = $;
 const output = $('output');
 const hintHTML = output.innerHTML;
 const input = $('input');
